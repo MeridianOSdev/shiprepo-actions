@@ -1,0 +1,62 @@
+name: 'ShipRepo — fix bugs with AI'
+description: 'Submit a task to ShipRepo — AI agents read your repo, fix the bug, run tests in a sandbox and open a pull request.'
+author: 'ShipRepo'
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  token:
+    description: 'ShipRepo API token (sr_...). Get one at https://cp.shiprepo.com/tokens.html'
+    required: true
+  repo_url:
+    description: 'Target GitHub repo URL. Defaults to the current repo.'
+    required: false
+    default: "https://github.com/${{ github.repository }}"
+  prompt:
+    description: 'Plain-English description of the task.'
+    required: true
+  api:
+    description: 'Override API base URL (default: https://api.shiprepo.com/v1)'
+    required: false
+    default: 'https://api.shiprepo.com/v1'
+
+outputs:
+  task_id:
+    description: 'ShipRepo task id'
+    value: ${{ steps.submit.outputs.task_id }}
+  pr_url:
+    description: 'URL of the pull request ShipRepo opened (empty if none)'
+    value: ${{ steps.submit.outputs.pr_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Submit task
+      id: submit
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPO:  ${{ inputs.repo_url }}
+        PROMPT: ${{ inputs.prompt }}
+        API: ${{ inputs.api }}
+      run: |
+        set -euo pipefail
+        TASK=$(curl -fsS "$API/tasks" \
+          -H "Authorization: Bearer $TOKEN" \
+          -H "Content-Type: application/json" \
+          -d "$(jq -cn --arg r "$REPO" --arg p "$PROMPT" '{repo_url:$r, prompt:$p}')" \
+          | jq -r .id)
+        echo "task_id=$TASK" >> "$GITHUB_OUTPUT"
+        echo "Task: https://cp.shiprepo.com/result.html?id=$TASK"
+
+        while :; do
+          BODY=$(curl -fsS "$API/tasks/$TASK" -H "Authorization: Bearer $TOKEN")
+          STATE=$(echo "$BODY" | jq -r .task.status)
+          echo "· $STATE"
+          case "$STATE" in
+            done) PR=$(echo "$BODY" | jq -r '.task.pr_url // ""'); echo "pr_url=$PR" >> "$GITHUB_OUTPUT"; break ;;
+            failed|cancelled) echo "pr_url=" >> "$GITHUB_OUTPUT"; exit 1 ;;
+          esac
+          sleep 5
+        done
